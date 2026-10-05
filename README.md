@@ -4,13 +4,28 @@ University research prototype for dependency-aware closed-loop cryptographic and
 
 ---
 
-## Milestone 1: Foundation
+## Architecture & Topology
 
-### Prerequisites
-- Python 3.11+
-- (Optional) Docker & Docker Compose
+```text
+       ┌──────────────┐
+       │client-service│
+       └──────┬───────┘
+              │ calls /api
+              ▼
+       ┌──────────────┐
+       │  service-a   │
+       └───┬──────┬───┘
+           │      │
+calls /api │      │ calls /api
+           ▼      ▼
+    ┌──────────┐ ┌──────────┐
+    │service-b │ │service-c │
+    └──────────┘ └──────────┘
+```
 
-### Local Development Setup
+---
+
+## Local Development Setup
 
 1. **Clone & Setup Virtual Environment**:
    ```bash
@@ -26,26 +41,32 @@ University research prototype for dependency-aware closed-loop cryptographic and
 
 3. **Run Tests**:
    ```bash
-   PYTHONPATH=src pytest
+   PYTHONPATH=.:src pytest
    ```
 
-4. **Start the API Server**:
+4. **Start the Control Plane API**:
    ```bash
    PYTHONPATH=src uvicorn crypto_agility.main:app --host 0.0.0.0 --port 8000 --reload
    ```
 
-5. **Verify Endpoint**:
-   ```bash
-   curl http://localhost:8000/health
-   ```
-   Or visit Swagger UI at `http://localhost:8000/docs`.
-
 ---
 
-### Running with Docker Compose
+## Workload Testbed Deployment
 
-To spin up both PostgreSQL and the API service:
+Each workload microservice exposes `/health`, `/api`, and `/metrics`.
 
+### Option A: Kubernetes Cluster (Minikube / K3s / K3d / Kind)
+Deploy all workloads into the isolated `crypto-testbed` namespace:
 ```bash
-docker compose up --build
+kubectl apply -f testbed/k8s/
+```
+
+Verify status:
+```bash
+kubectl get pods -n crypto-testbed
+```
+
+### Option B: Local Docker Compose
+```bash
+docker compose up -d
 ```

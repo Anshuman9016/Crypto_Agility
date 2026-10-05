@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: crypto-testbed
+  labels:
+    environment: testbed
+    purpose: crypto-agility-research

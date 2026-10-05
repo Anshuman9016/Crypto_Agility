@@ -1,4 +1,5 @@
 services:
+  # System of Record PostgreSQL Database
   orchestrator-db:
     image: postgres:16-alpine
     container_name: crypto_agility_postgres
@@ -16,6 +17,7 @@ services:
       timeout: 5s
       retries: 5
 
+  # FastAPI Orchestrator Control Plane
   orchestrator-api:
     build:
       context: .
@@ -31,6 +33,58 @@ services:
       PORT: 8000
     ports:
       - "8000:8000"
+
+  # Workload Services (Local Docker Compose Simulation)
+  service-b:
+    build:
+      context: .
+      dockerfile: testbed/workload_service/Dockerfile
+    container_name: testbed_service_b
+    environment:
+      SERVICE_NAME: service-b
+      PORT: 8080
+    ports:
+      - "8082:8080"
+
+  service-c:
+    build:
+      context: .
+      dockerfile: testbed/workload_service/Dockerfile
+    container_name: testbed_service_c
+    environment:
+      SERVICE_NAME: service-c
+      PORT: 8080
+    ports:
+      - "8083:8080"
+
+  service-a:
+    build:
+      context: .
+      dockerfile: testbed/workload_service/Dockerfile
+    container_name: testbed_service_a
+    depends_on:
+      - service-b
+      - service-c
+    environment:
+      SERVICE_NAME: service-a
+      PORT: 8080
+      DOWNSTREAM_URLS: "http://service-b:8080/api,http://service-c:8080/api"
+    ports:
+      - "8081:8080"
+
+  client-service:
+    build:
+      context: .
+      dockerfile: testbed/workload_service/Dockerfile
+    container_name: testbed_client_service
+    depends_on:
+      - service-a
+    environment:
+      SERVICE_NAME: client-service
+      PORT: 8080
+      DOWNSTREAM_URLS: "http://service-a:8080/api"
+    ports:
+      - "8084:8080"
 
 volumes:
   postgres_data:
