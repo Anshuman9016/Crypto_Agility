@@ -1,4 +1,5 @@
 import datetime
+from datetime import timezone as _tz
 import uuid
 from sqlalchemy import (
     Column,
@@ -27,8 +28,8 @@ class Environment(Base):
     name = Column(String(100), unique=True, nullable=False)
     env_type = Column(String(50), default="kubernetes")  # kubernetes, docker, lab
     namespace = Column(String(100), default="crypto-testbed")
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.datetime.now(_tz.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.datetime.now(_tz.utc), onupdate=lambda: datetime.datetime.now(_tz.utc))
 
     services = relationship("Service", back_populates="environment", cascade="all, delete-orphan")
 
@@ -48,12 +49,13 @@ class Service(Base):
     tls_enabled = Column(Boolean, default=False)
     criticality = Column(String(20), default="MEDIUM")  # LOW, MEDIUM, HIGH, CRITICAL
     labels = Column(JSON, default=dict)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.datetime.now(_tz.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.datetime.now(_tz.utc), onupdate=lambda: datetime.datetime.now(_tz.utc))
 
     environment = relationship("Environment", back_populates="services")
     endpoints = relationship("ServiceEndpoint", back_populates="service", cascade="all, delete-orphan")
     observations = relationship("CryptoObservation", back_populates="service", cascade="all, delete-orphan")
+    state_transitions = relationship("StateTransitionHistory", back_populates="service", cascade="all, delete-orphan")
     dependencies = relationship(
         "Dependency",
         foreign_keys="Dependency.source_service_id",
@@ -73,7 +75,7 @@ class ServiceEndpoint(Base):
     protocol = Column(String(20), default="TCP")
     path = Column(String(100), default="/")
     is_tls = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.datetime.now(_tz.utc))
 
     service = relationship("Service", back_populates="endpoints")
 
@@ -95,7 +97,7 @@ class CryptoObservation(Base):
     certificate_expiry = Column(String(100), nullable=True)
     supported_protocols = Column(JSON, default=list)
     raw_probe_data = Column(JSON, default=dict)
-    observed_at = Column(DateTime, default=datetime.datetime.utcnow)
+    observed_at = Column(DateTime, default=lambda: datetime.datetime.now(_tz.utc))
 
     service = relationship("Service", back_populates="observations")
 
@@ -111,7 +113,22 @@ class Dependency(Base):
     target_endpoint = Column(String(255), nullable=False)
     protocol = Column(String(20), default="HTTP")
     is_tls = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.datetime.now(_tz.utc))
 
     source_service = relationship("Service", foreign_keys=[source_service_id], back_populates="dependencies")
     target_service = relationship("Service", foreign_keys=[target_service_id])
+
+
+class StateTransitionHistory(Base):
+    """Persisted audit trail of state machine transitions per service."""
+
+    __tablename__ = "state_transition_history"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    service_id = Column(String, ForeignKey("services.id"), nullable=False)
+    from_state = Column(String(50), nullable=False)
+    to_state = Column(String(50), nullable=False)
+    reason = Column(String(255), nullable=True)
+    timestamp = Column(DateTime, default=lambda: datetime.datetime.now(_tz.utc))
+
+    service = relationship("Service", back_populates="state_transitions")

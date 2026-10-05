@@ -12,7 +12,7 @@ import ssl
 import socket
 import logging
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 from kubernetes import client as k8s_client, config as k8s_config
 from kubernetes.client.exceptions import ApiException
@@ -214,7 +214,7 @@ class DiscoveryEngine:
         return DiscoveryReportSchema(
             environment=environment_name,
             namespace=namespace,
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc),
             discovered_count=len(services),
             services=services,
         )

@@ -1,6 +1,7 @@
 import datetime
+from datetime import timezone as _tz
 from typing import List, Optional, Dict, Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 
 class HealthResponse(BaseModel):
@@ -38,7 +39,7 @@ class CryptoObservationSchema(BaseModel):
     certificate_expiry: Optional[str] = None
     supported_protocols: List[str] = Field(default_factory=list)
     raw_probe_data: Dict[str, Any] = Field(default_factory=dict)
-    observed_at: datetime.datetime = Field(default_factory=datetime.datetime.utcnow)
+    observed_at: datetime.datetime = Field(default_factory=lambda: datetime.datetime.now(_tz.utc))
 
 
 class DiscoveredServiceSchema(BaseModel):
@@ -65,7 +66,7 @@ class DiscoveryReportSchema(BaseModel):
 
     environment: str
     namespace: str
-    timestamp: datetime.datetime = Field(default_factory=datetime.datetime.utcnow)
+    timestamp: datetime.datetime = Field(default_factory=lambda: datetime.datetime.now(_tz.utc))
     discovered_count: int
     services: List[DiscoveredServiceSchema]
 
@@ -89,5 +90,36 @@ class ServiceInventoryResponse(BaseModel):
     created_at: datetime.datetime
     updated_at: datetime.datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
+
+
+# --- State Transition Schemas ---
+
+
+class StateTransitionRequest(BaseModel):
+    target_state: str = Field(..., description="Target migration state to transition to")
+    reason: Optional[str] = Field(None, description="Operational reason or context for the transition")
+
+
+class StateTransitionResponse(BaseModel):
+    service_id: str
+    service_name: str
+    previous_state: str
+    current_state: str
+    success: bool
+    reason: Optional[str] = None
+    timestamp: datetime.datetime = Field(default_factory=lambda: datetime.datetime.now(_tz.utc))
+
+
+# --- Compatibility Validation Request Schemas ---
+
+
+class CompatibilityCheckRequest(BaseModel):
+    source_capability: str
+    target_capability: str
+    source_name: Optional[str] = "client-service"
+    target_name: Optional[str] = "target-service"
+
+
+class MigrationValidationRequest(BaseModel):
+    proposed_capability: str = Field(..., description="Proposed crypto capability (HYBRID_CAPABLE, MIGRATED)")

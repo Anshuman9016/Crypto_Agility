@@ -1,17 +1,28 @@
 import logging
 from typing import List, Optional
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from crypto_agility.config import settings
 from crypto_agility.database import check_db_health, get_db, Base, engine
-from crypto_agility.models import Environment, Service, ServiceEndpoint, CryptoObservation, Dependency
+from crypto_agility.models import (
+    Environment,
+    Service,
+    ServiceEndpoint,
+    CryptoObservation,
+    Dependency,
+    StateTransitionHistory,
+)
 from crypto_agility.schemas import (
     HealthResponse,
     DiscoveryReportSchema,
     ServiceInventoryResponse,
+    StateTransitionRequest,
+    StateTransitionResponse,
+    CompatibilityCheckRequest,
+    MigrationValidationRequest,
 )
 from crypto_agility.discovery import discovery_engine
 from crypto_agility.inventory import inventory_service
@@ -20,6 +31,16 @@ from crypto_agility.graph import (
     GraphAnalysisReport,
     ServiceImpactAnalysis,
     CytoscapeGraphElements,
+)
+from crypto_agility.compatibility import (
+    compatibility_engine,
+    CompatibilityEvaluation,
+    MigrationSafetyCheck,
+)
+from crypto_agility.state_machine import (
+    state_machine,
+    MigrationState,
+    InvalidStateTransitionError,
 )
 
 # Configure basic logging
@@ -70,10 +91,10 @@ app.add_middleware(
 )
 def get_health() -> HealthResponse:
     db_ok = check_db_health()
-    status = "healthy" if db_ok else "degraded"
+    status_str = "healthy" if db_ok else "degraded"
 
     return HealthResponse(
-        status=status,
+        status=status_str,
         app_name=settings.APP_NAME,
         version=settings.APP_VERSION,
         environment=settings.ENVIRONMENT,
@@ -147,7 +168,6 @@ def get_service_inventory(
     response_model=GraphAnalysisReport,
     tags=["Dependency Graph"],
     summary="Analyze and Export Dependency Graph",
-    description="Builds NetworkX DiGraph from inventory, performs cycle detection, topological ordering, and returns Cytoscape.js elements.",
 )
 def get_dependency_graph(db: Session = Depends(get_db)) -> GraphAnalysisReport:
     G = graph_engine.build_graph_from_db(db)
@@ -170,7 +190,6 @@ def get_cytoscape_elements(db: Session = Depends(get_db)) -> CytoscapeGraphEleme
     response_model=ServiceImpactAnalysis,
     tags=["Dependency Graph"],
     summary="Service Impact Analysis",
-    description="Returns all transitive upstream callers (affected by failure) and downstream dependencies for a specific service.",
 )
 def get_service_impact(
     service_id: str, db: Session = Depends(get_db)
@@ -180,3 +199,114 @@ def get_service_impact(
         return graph_engine.analyze_service_impact(G, service_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+# --- Compatibility Engine Endpoints (M6) ---
+
+
+@app.post(
+    "/api/compatibility/evaluate-pair",
+    response_model=CompatibilityEvaluation,
+    tags=["Compatibility"],
+    summary="Evaluate Point-to-Point Cryptographic Compatibility",
+)
+def evaluate_compatibility_pair(req: CompatibilityCheckRequest) -> CompatibilityEvaluation:
+    return compatibility_engine.evaluate_pair(
+        source_name=req.source_name or "client-service",
+        source_capability=req.source_capability,
+        target_name=req.target_name or "target-service",
+        target_capability=req.target_capability,
+    )
+
+
+@app.post(
+    "/api/compatibility/validate-service/{service_id}",
+    response_model=MigrationSafetyCheck,
+    tags=["Compatibility"],
+    summary="Validate Proposed Service Migration Safety",
+)
+def validate_service_migration(
+    service_id: str,
+    req: MigrationValidationRequest,
+    db: Session = Depends(get_db),
+) -> MigrationSafetyCheck:
+    svc = db.query(Service).filter(Service.id == service_id).first()
+    if not svc:
+        raise HTTPException(status_code=404, detail=f"Service '{service_id}' not found.")
+
+    # Collect upstream callers
+    incoming_deps = db.query(Dependency).filter(Dependency.target_service_id == svc.id).all()
+    upstream_callers = [
+        {"name": dep.source_service.name, "crypto_profile": dep.source_service.crypto_profile}
+        for dep in incoming_deps
+        if dep.source_service
+    ]
+
+    # Collect downstream dependencies
+    downstream_deps = db.query(Dependency).filter(Dependency.source_service_id == svc.id).all()
+    downstream_targets = [
+        {"name": dep.target_service.name, "crypto_profile": dep.target_service.crypto_profile}
+        for dep in downstream_deps
+        if dep.target_service
+    ]
+
+    return compatibility_engine.validate_proposed_migration(
+        service_name=svc.name,
+        current_capability=svc.crypto_profile,
+        proposed_capability=req.proposed_capability,
+        upstream_callers=upstream_callers,
+        downstream_targets=downstream_targets,
+    )
+
+
+# --- State Machine Transition Endpoints (M6) ---
+
+
+@app.post(
+    "/api/services/{service_id}/transition",
+    response_model=StateTransitionResponse,
+    tags=["State Machine"],
+    summary="Transition Service Migration State",
+    description="Explicitly transitions a service's lifecycle state, verifying state machine constraints and persisting history.",
+)
+def transition_service_state(
+    service_id: str,
+    req: StateTransitionRequest,
+    db: Session = Depends(get_db),
+) -> StateTransitionResponse:
+    svc = db.query(Service).filter(Service.id == service_id).first()
+    if not svc:
+        raise HTTPException(status_code=404, detail=f"Service '{service_id}' not found.")
+
+    previous_state = svc.migration_state
+    try:
+        new_state = state_machine.transition(
+            current_state=previous_state,
+            target_state=req.target_state,
+            reason=req.reason,
+        )
+    except InvalidStateTransitionError as err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(err),
+        )
+
+    # Persist state update and transition audit record
+    svc.migration_state = new_state.value
+    transition_record = StateTransitionHistory(
+        service_id=svc.id,
+        from_state=previous_state,
+        to_state=new_state.value,
+        reason=req.reason,
+    )
+    db.add(transition_record)
+    db.commit()
+
+    return StateTransitionResponse(
+        service_id=svc.id,
+        service_name=svc.name,
+        previous_state=previous_state,
+        current_state=new_state.value,
+        success=True,
+        reason=req.reason,
+    )
