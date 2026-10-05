@@ -2,6 +2,7 @@ import logging
 from typing import List, Optional
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from crypto_agility.config import settings
@@ -14,6 +15,12 @@ from crypto_agility.schemas import (
 )
 from crypto_agility.discovery import discovery_engine
 from crypto_agility.inventory import inventory_service
+from crypto_agility.graph import (
+    graph_engine,
+    GraphAnalysisReport,
+    ServiceImpactAnalysis,
+    CytoscapeGraphElements,
+)
 
 # Configure basic logging
 logging.basicConfig(
@@ -29,7 +36,6 @@ async def lifespan(app: FastAPI):
     logger.info(
         f"Starting {settings.APP_NAME} v{settings.APP_VERSION} ({settings.ENVIRONMENT})"
     )
-    # Attempt to initialize schema if DB is accessible
     try:
         if check_db_health():
             Base.metadata.create_all(bind=engine)
@@ -44,6 +50,15 @@ app = FastAPI(
     version=settings.APP_VERSION,
     description="Dependency-aware closed-loop cryptographic and TLS migration orchestrator.",
     lifespan=lifespan,
+)
+
+# Enable CORS for React frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -84,7 +99,6 @@ def root():
     response_model=DiscoveryReportSchema,
     tags=["Discovery"],
     summary="Trigger Service & TLS Discovery",
-    description="Scans the Kubernetes cluster/testbed for workloads, cryptographic profiles, and dependencies.",
 )
 def trigger_discovery(
     namespace: str = Query("crypto-testbed", description="Target Kubernetes namespace"),
@@ -95,10 +109,8 @@ def trigger_discovery(
     report = discovery_engine.discover_all(
         namespace=namespace, environment_name=environment
     )
-
     if persist:
         inventory_service.sync_discovery_report(db, report)
-
     return report
 
 
@@ -107,7 +119,6 @@ def trigger_discovery(
     response_model=List[ServiceInventoryResponse],
     tags=["Inventory"],
     summary="List Discovered Service Inventory",
-    description="Retrieves all registered services, their crypto profiles, endpoints, and downstream dependencies.",
 )
 def list_inventory(db: Session = Depends(get_db)) -> List[ServiceInventoryResponse]:
     return inventory_service.list_services(db)
@@ -126,3 +137,46 @@ def get_service_inventory(
     if not svc:
         raise HTTPException(status_code=404, detail=f"Service '{service_id}' not found in inventory")
     return svc
+
+
+# --- Dependency Graph REST Endpoints (M5) ---
+
+
+@app.get(
+    "/api/graph",
+    response_model=GraphAnalysisReport,
+    tags=["Dependency Graph"],
+    summary="Analyze and Export Dependency Graph",
+    description="Builds NetworkX DiGraph from inventory, performs cycle detection, topological ordering, and returns Cytoscape.js elements.",
+)
+def get_dependency_graph(db: Session = Depends(get_db)) -> GraphAnalysisReport:
+    G = graph_engine.build_graph_from_db(db)
+    return graph_engine.generate_full_report(G)
+
+
+@app.get(
+    "/api/graph/cytoscape",
+    response_model=CytoscapeGraphElements,
+    tags=["Dependency Graph"],
+    summary="Get Cytoscape Elements Only",
+)
+def get_cytoscape_elements(db: Session = Depends(get_db)) -> CytoscapeGraphElements:
+    G = graph_engine.build_graph_from_db(db)
+    return graph_engine.export_cytoscape(G)
+
+
+@app.get(
+    "/api/graph/impact/{service_id}",
+    response_model=ServiceImpactAnalysis,
+    tags=["Dependency Graph"],
+    summary="Service Impact Analysis",
+    description="Returns all transitive upstream callers (affected by failure) and downstream dependencies for a specific service.",
+)
+def get_service_impact(
+    service_id: str, db: Session = Depends(get_db)
+) -> ServiceImpactAnalysis:
+    G = graph_engine.build_graph_from_db(db)
+    try:
+        return graph_engine.analyze_service_impact(G, service_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
