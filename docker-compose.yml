@@ -1,0 +1,36 @@
+services:
+  orchestrator-db:
+    image: postgres:16-alpine
+    container_name: crypto_agility_postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_DB: crypto_agility
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d crypto_agility"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  orchestrator-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: crypto_agility_api
+    depends_on:
+      orchestrator-db:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg://postgres:postgrespassword@orchestrator-db:5432/crypto_agility
+      HOST: 0.0.0.0
+      PORT: 8000
+    ports:
+      - "8000:8000"
+
+volumes:
+  postgres_data:
