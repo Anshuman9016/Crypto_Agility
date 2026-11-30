@@ -233,3 +233,47 @@ def make_inventory_stale(req: StaleInventoryRequest, db: Session = Depends(get_d
     svc.crypto_profile = req.recorded_profile
     db.commit()
     return {"service": req.service, "recorded_profile": req.recorded_profile, "actual_profile": actual}
+
+
+# --- M11: experiments -------------------------------------------------------------------------
+
+
+class ExperimentRequest(BaseModel):
+    name: str = "planner-comparison"
+    seed_start: int = Field(1000, ge=0)
+    scenarios: int = Field(10, ge=1, le=50)
+    planners: List[Literal["manual", "heuristic", "rl"]] = ["manual", "heuristic", "rl"]
+    max_replans: int = Field(3, ge=0, le=5)
+
+
+@router.post("/api/experiments/run", tags=["Experiments"], summary="Compare planners on generated digital-twin scenarios")
+async def run_experiment_endpoint(req: ExperimentRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    from crypto_agility.experiments import run_experiment, summarise
+    from crypto_agility.models import Experiment
+
+    planners = list(dict.fromkeys(req.planners))
+    notes = []
+    if "rl" in planners:
+        try:
+            get_planner("rl")
+        except (ImportError, FileNotFoundError) as exc:
+            planners.remove("rl")
+            notes.append(f"RL planner skipped: {exc}")
+    if not planners:
+        raise HTTPException(status_code=503, detail="; ".join(notes) or "No planner available.")
+    seeds = list(range(req.seed_start, req.seed_start + req.scenarios))
+    rows = await run_experiment(seeds, planners, policy=SafetyPolicy.load(), max_replans=req.max_replans)
+    summary = summarise(rows)
+    config = {"seeds": f"{seeds[0]}-{seeds[-1]}", "scenario_count": len(seeds), "planners": planners, "max_replans": req.max_replans}
+    record = Experiment(name=req.name, config=config, summary=summary)
+    db.add(record)
+    db.commit()
+    return {"id": record.id, "config": config, "summary": summary, "rows": rows, "notes": notes}
+
+
+@router.get("/api/experiments", tags=["Experiments"], summary="List past experiment runs")
+def list_experiments(db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
+    from crypto_agility.models import Experiment
+
+    rows = db.query(Experiment).order_by(Experiment.created_at.desc()).limit(20).all()
+    return [{"id": e.id, "name": e.name, "config": e.config, "summary": e.summary, "created_at": e.created_at} for e in rows]
