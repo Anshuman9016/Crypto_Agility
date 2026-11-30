@@ -277,3 +277,55 @@ def list_experiments(db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
 
     rows = db.query(Experiment).order_by(Experiment.created_at.desc()).limit(20).all()
     return [{"id": e.id, "name": e.name, "config": e.config, "summary": e.summary, "created_at": e.created_at} for e in rows]
+
+
+# --- PDF crypto-migration demo ----------------------------------------------------------------
+
+
+class PdfDemoRequest(BaseModel):
+    pdf_base64: Optional[str] = Field(None, description="Optional PDF to protect (base64). Default: a generated sample.")
+    reveal_passwords: bool = False
+
+
+_pdf_demo_files: Dict[str, bytes] = {}
+
+
+@router.post("/api/pdf-demo/run", tags=["Demo"], summary="Move a PDF from legacy to hybrid to post-quantum protection")
+def run_pdf_demo(req: PdfDemoRequest) -> Dict[str, Any]:
+    import base64
+    import os
+    import tempfile
+
+    from crypto_agility.pdf_demo import run_demo
+
+    plain = None
+    if req.pdf_base64:
+        try:
+            plain = base64.b64decode(req.pdf_base64, validate=True)
+        except Exception:
+            raise HTTPException(status_code=400, detail="pdf_base64 is not valid base64.")
+        if len(plain) > 10 * 1024 * 1024 or not plain.startswith(b"%PDF"):
+            raise HTTPException(status_code=400, detail="Upload a PDF file of at most 10 MB.")
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            report = run_demo(plain, tmp, reveal_passwords=req.reveal_passwords)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Could not process the PDF: {exc}")
+        _pdf_demo_files.clear()
+        for name in os.listdir(tmp):
+            with open(os.path.join(tmp, name), "rb") as fh:
+                _pdf_demo_files[name] = fh.read()
+    for stage in report["stages"]:
+        stage["files"] = [os.path.basename(f) for f in stage.get("files", [])]
+    report["downloads"] = sorted(_pdf_demo_files)
+    return report
+
+
+@router.get("/api/pdf-demo/files/{name}", tags=["Demo"], summary="Download a file produced by the last PDF demo run")
+def download_pdf_demo_file(name: str):
+    from fastapi.responses import Response
+
+    if name not in _pdf_demo_files:
+        raise HTTPException(status_code=404, detail="Unknown file; run the PDF demo first.")
+    media = "application/pdf" if name.endswith(".pdf") else "application/json"
+    return Response(_pdf_demo_files[name], media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
