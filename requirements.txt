@@ -14,6 +14,9 @@ alembic>=1.13.0,<2.0.0
 # Graph Analytics
 networkx>=3.3.0,<4.0.0
 
+# Safety policy file
+PyYAML>=6.0
+
 # Infrastructure & Kubernetes
 kubernetes>=31.0.0,<32.0.0
 
